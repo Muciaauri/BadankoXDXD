@@ -1,0 +1,450 @@
+import crypto from 'node:crypto';
+import pg from 'pg';
+import { CONDITIONS, OPENING_MESSAGES } from './prompts.js';
+
+const { Pool } = pg;
+
+if (!process.env.DATABASE_URL) {
+  throw new Error('Brak zmiennej środowiskowej DATABASE_URL.');
+}
+
+export const pool = new Pool({
+  connectionString: process.env.DATABASE_URL,
+  ssl:
+    process.env.DATABASE_URL.includes('sslmode=require') || process.env.PGSSL === 'true'
+      ? { rejectUnauthorized: false }
+      : undefined,
+  max: 10,
+  idleTimeoutMillis: 30_000,
+});
+
+export async function initDb() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS study_sessions (
+      id UUID PRIMARY KEY,
+      session_token_hash CHAR(64) NOT NULL,
+      consent_version TEXT NOT NULL DEFAULT '2026-06-30',
+      consented_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      condition TEXT NOT NULL CHECK (condition IN ('factual', 'emotional')),
+      status TEXT NOT NULL DEFAULT 'consented' CHECK (
+        status IN ('consented', 'demographics_complete', 'chat_active', 'chat_complete', 'complete')
+      ),
+      age SMALLINT CHECK (age BETWEEN 18 AND 99),
+      gender TEXT CHECK (gender IN ('Kobieta', 'Mężczyzna', 'Inna')),
+      education_years SMALLINT CHECK (education_years BETWEEN 0 AND 40),
+      demographics_completed_at TIMESTAMPTZ,
+      chat_started_at TIMESTAMPTZ,
+      chat_completed_at TIMESTAMPTZ,
+      user_message_count SMALLINT NOT NULL DEFAULT 0 CHECK (user_message_count BETWEEN 0 AND 6),
+      turn_in_progress BOOLEAN NOT NULL DEFAULT FALSE,
+      turn_started_at TIMESTAMPTZ,
+      link_clicked BOOLEAN NOT NULL DEFAULT FALSE,
+      link_clicked_at TIMESTAMPTZ,
+      comfort SMALLINT CHECK (comfort BETWEEN 1 AND 7),
+      naturalness SMALLINT CHECK (naturalness BETWEEN 1 AND 7),
+      chatbot_frequency TEXT,
+      aias_1 SMALLINT CHECK (aias_1 BETWEEN 1 AND 10),
+      aias_2 SMALLINT CHECK (aias_2 BETWEEN 1 AND 10),
+      aias_3 SMALLINT CHECK (aias_3 BETWEEN 1 AND 10),
+      aias_4 SMALLINT CHECK (aias_4 BETWEEN 1 AND 10),
+      quality_flags JSONB NOT NULL DEFAULT '[]'::jsonb,
+      posttest_completed_at TIMESTAMPTZ,
+      completed_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS chat_messages (
+      id BIGSERIAL PRIMARY KEY,
+      session_id UUID NOT NULL REFERENCES study_sessions(id) ON DELETE CASCADE,
+      role TEXT NOT NULL CHECK (role IN ('assistant', 'user')),
+      content TEXT NOT NULL,
+      exchange_no SMALLINT CHECK (exchange_no BETWEEN 0 AND 6),
+      model TEXT,
+      latency_ms INTEGER,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE INDEX IF NOT EXISTS chat_messages_session_idx
+      ON chat_messages(session_id, id);
+
+    CREATE TABLE IF NOT EXISTS study_events (
+      id BIGSERIAL PRIMARY KEY,
+      session_id UUID NOT NULL REFERENCES study_sessions(id) ON DELETE CASCADE,
+      event_type TEXT NOT NULL,
+      metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE INDEX IF NOT EXISTS study_events_session_idx
+      ON study_events(session_id, id);
+
+    ALTER TABLE study_sessions
+      ADD COLUMN IF NOT EXISTS quality_flags JSONB NOT NULL DEFAULT '[]'::jsonb;
+  `);
+}
+
+export function hashSessionToken(token) {
+  return crypto.createHash('sha256').update(String(token)).digest('hex');
+}
+
+async function transaction(callback) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const result = await callback(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+export async function createSession(tokenHash) {
+  return transaction(async (client) => {
+    await client.query('SELECT pg_advisory_xact_lock($1)', [74694]);
+    const counts = await client.query(`
+      SELECT condition, COUNT(*)::int AS count
+      FROM study_sessions
+      GROUP BY condition
+    `);
+    const countMap = new Map(counts.rows.map((row) => [row.condition, row.count]));
+    const factual = countMap.get(CONDITIONS.FACTUAL) ?? 0;
+    const emotional = countMap.get(CONDITIONS.EMOTIONAL) ?? 0;
+    const condition =
+      factual === emotional
+        ? crypto.randomInt(2) === 0
+          ? CONDITIONS.FACTUAL
+          : CONDITIONS.EMOTIONAL
+        : factual < emotional
+          ? CONDITIONS.FACTUAL
+          : CONDITIONS.EMOTIONAL;
+    const id = crypto.randomUUID();
+
+    await client.query(
+      `INSERT INTO study_sessions (id, session_token_hash, condition)
+       VALUES ($1, $2, $3)`,
+      [id, tokenHash, condition]
+    );
+    await client.query(
+      `INSERT INTO study_events (session_id, event_type) VALUES ($1, 'consent_given')`,
+      [id]
+    );
+    return { id };
+  });
+}
+
+export async function getSession(id, tokenHash, client = pool) {
+  const result = await client.query(
+    `SELECT * FROM study_sessions WHERE id = $1 AND session_token_hash = $2`,
+    [id, tokenHash]
+  );
+  return result.rows[0] ?? null;
+}
+
+export async function deleteSession(id, tokenHash) {
+  const result = await pool.query(
+    `DELETE FROM study_sessions WHERE id = $1 AND session_token_hash = $2 RETURNING id`,
+    [id, tokenHash]
+  );
+  return result.rowCount === 1;
+}
+
+export async function saveDemographics(id, tokenHash, data) {
+  const result = await pool.query(
+    `UPDATE study_sessions
+     SET age = $3,
+         gender = $4,
+         education_years = $5,
+         demographics_completed_at = COALESCE(demographics_completed_at, NOW()),
+         status = CASE WHEN status = 'consented' THEN 'demographics_complete' ELSE status END,
+         updated_at = NOW()
+     WHERE id = $1 AND session_token_hash = $2 AND status IN ('consented', 'demographics_complete')
+     RETURNING id`,
+    [id, tokenHash, data.age, data.gender, data.educationYears]
+  );
+  return result.rowCount === 1;
+}
+
+export async function startChat(id, tokenHash) {
+  return transaction(async (client) => {
+    const session = await getSession(id, tokenHash, client);
+    if (!session || !session.demographics_completed_at) return null;
+
+    const existing = await client.query(
+      `SELECT id FROM chat_messages WHERE session_id = $1 ORDER BY id LIMIT 1`,
+      [id]
+    );
+    if (existing.rowCount === 0) {
+      await client.query(
+        `INSERT INTO chat_messages (session_id, role, content, exchange_no)
+         VALUES ($1, 'assistant', $2, 0)`,
+        [id, OPENING_MESSAGES[session.condition]]
+      );
+    }
+    await client.query(
+      `UPDATE study_sessions
+       SET chat_started_at = COALESCE(chat_started_at, NOW()),
+           status = CASE WHEN status = 'demographics_complete' THEN 'chat_active' ELSE status END,
+           updated_at = NOW()
+       WHERE id = $1`,
+      [id]
+    );
+    return getConversation(id, client);
+  });
+}
+
+export async function beginTurn(id, tokenHash) {
+  return transaction(async (client) => {
+    const result = await client.query(
+      `SELECT * FROM study_sessions
+       WHERE id = $1 AND session_token_hash = $2
+       FOR UPDATE`,
+      [id, tokenHash]
+    );
+    const session = result.rows[0];
+    if (!session || !session.chat_started_at || session.chat_completed_at) return null;
+
+    if (session.turn_in_progress) {
+      const started = session.turn_started_at ? new Date(session.turn_started_at).getTime() : Date.now();
+      if (Date.now() - started < 120_000) {
+        const error = new Error('Poprzednia wiadomość jest nadal przetwarzana.');
+        error.code = 'TURN_IN_PROGRESS';
+        throw error;
+      }
+    }
+
+    const exchangeNumber = session.user_message_count + 1;
+    if (exchangeNumber > 6) return null;
+
+    await client.query(
+      `UPDATE study_sessions
+       SET turn_in_progress = TRUE, turn_started_at = NOW(), updated_at = NOW()
+       WHERE id = $1`,
+      [id]
+    );
+    const messages = await getConversation(id, client);
+    return { condition: session.condition, exchangeNumber, messages };
+  });
+}
+
+export async function completeTurn({
+  id,
+  tokenHash,
+  exchangeNumber,
+  userContent,
+  assistantContent,
+  model,
+  latencyMs,
+}) {
+  return transaction(async (client) => {
+    const result = await client.query(
+      `SELECT * FROM study_sessions
+       WHERE id = $1 AND session_token_hash = $2
+       FOR UPDATE`,
+      [id, tokenHash]
+    );
+    const session = result.rows[0];
+    if (
+      !session ||
+      !session.turn_in_progress ||
+      session.chat_completed_at ||
+      session.user_message_count + 1 !== exchangeNumber
+    ) {
+      return null;
+    }
+
+    await client.query(
+      `INSERT INTO chat_messages (session_id, role, content, exchange_no)
+       VALUES ($1, 'user', $2, $3)`,
+      [id, userContent, exchangeNumber]
+    );
+    await client.query(
+      `INSERT INTO chat_messages (session_id, role, content, exchange_no, model, latency_ms)
+       VALUES ($1, 'assistant', $2, $3, $4, $5)`,
+      [id, assistantContent, exchangeNumber, model, latencyMs]
+    );
+    await client.query(
+      `UPDATE study_sessions
+       SET user_message_count = $2,
+           turn_in_progress = FALSE,
+           turn_started_at = NULL,
+           chat_completed_at = CASE WHEN $2 = 6 THEN NOW() ELSE chat_completed_at END,
+           status = CASE WHEN $2 = 6 THEN 'chat_complete' ELSE 'chat_active' END,
+           updated_at = NOW()
+       WHERE id = $1`,
+      [id, exchangeNumber]
+    );
+    if (exchangeNumber === 6) {
+      const userMessages = await client.query(
+        `SELECT content FROM chat_messages
+         WHERE session_id = $1 AND role = 'user'
+         ORDER BY id`,
+        [id]
+      );
+      const normalized = userMessages.rows.map((row) => row.content.trim().toLocaleLowerCase('pl-PL'));
+      const flags = [];
+      if (new Set(normalized).size < 4) flags.push('repeated_user_messages');
+      if (normalized.filter((text) => text.split(/\s+/u).length < 4).length >= 4) {
+        flags.push('mostly_very_short_messages');
+      }
+      if (session.chat_started_at && Date.now() - new Date(session.chat_started_at).getTime() < 20_000) {
+        flags.push('implausibly_fast_chat');
+      }
+      await client.query(
+        `UPDATE study_sessions SET quality_flags = $2::jsonb WHERE id = $1`,
+        [id, JSON.stringify(flags)]
+      );
+    }
+    return getConversation(id, client);
+  });
+}
+
+export async function abortTurn(id, tokenHash, errorCode) {
+  await transaction(async (client) => {
+    const session = await getSession(id, tokenHash, client);
+    if (!session) return;
+    await client.query(
+      `UPDATE study_sessions
+       SET turn_in_progress = FALSE, turn_started_at = NULL, updated_at = NOW()
+       WHERE id = $1`,
+      [id]
+    );
+    await client.query(
+      `INSERT INTO study_events (session_id, event_type, metadata)
+       VALUES ($1, 'claude_error', $2::jsonb)`,
+      [id, JSON.stringify({ code: errorCode })]
+    );
+  });
+}
+
+export async function getConversation(id, client = pool) {
+  const result = await client.query(
+    `SELECT role, content, exchange_no AS "exchangeNo", created_at AS "createdAt"
+     FROM chat_messages
+     WHERE session_id = $1
+     ORDER BY id`,
+    [id]
+  );
+  return result.rows;
+}
+
+export async function getParticipantState(id, tokenHash) {
+  const session = await getSession(id, tokenHash);
+  if (!session) return null;
+  return {
+    status: session.status,
+    userCount: session.user_message_count,
+    messages: session.chat_started_at ? await getConversation(id) : [],
+  };
+}
+
+export async function recordLinkClick(id, tokenHash, phase) {
+  return transaction(async (client) => {
+    const session = await getSession(id, tokenHash, client);
+    if (!session || !session.chat_completed_at) return false;
+    const eventType = phase === 'debrief' ? 'debrief_link_clicked' : 'outcome_link_clicked';
+    await client.query(
+      `INSERT INTO study_events (session_id, event_type) VALUES ($1, $2)`,
+      [id, eventType]
+    );
+    if (phase !== 'debrief' && !session.posttest_completed_at) {
+      await client.query(
+        `UPDATE study_sessions
+         SET link_clicked = TRUE, link_clicked_at = COALESCE(link_clicked_at, NOW()), updated_at = NOW()
+         WHERE id = $1`,
+        [id]
+      );
+    }
+    return true;
+  });
+}
+
+export async function savePosttest(id, tokenHash, data) {
+  const result = await pool.query(
+    `UPDATE study_sessions
+     SET comfort = $3,
+         naturalness = $4,
+         chatbot_frequency = $5,
+         aias_1 = $6,
+         aias_2 = $7,
+         aias_3 = $8,
+         aias_4 = $9,
+         posttest_completed_at = NOW(),
+         completed_at = NOW(),
+         status = 'complete',
+         updated_at = NOW()
+     WHERE id = $1 AND session_token_hash = $2
+       AND chat_completed_at IS NOT NULL AND posttest_completed_at IS NULL
+     RETURNING id`,
+    [
+      id,
+      tokenHash,
+      data.comfort,
+      data.naturalness,
+      data.chatbotFrequency,
+      ...data.aias,
+    ]
+  );
+  return result.rowCount === 1;
+}
+
+export async function exportStudyData() {
+  const result = await pool.query(`
+    SELECT
+      s.id,
+      s.consent_version AS "consentVersion",
+      s.consented_at AS "consentedAt",
+      s.condition,
+      s.status,
+      s.age,
+      s.gender,
+      s.education_years AS "educationYears",
+      s.demographics_completed_at AS "demographicsCompletedAt",
+      s.chat_started_at AS "chatStartedAt",
+      s.chat_completed_at AS "chatCompletedAt",
+      s.user_message_count AS "userMessageCount",
+      s.link_clicked AS "linkClicked",
+      s.link_clicked_at AS "linkClickedAt",
+      s.comfort,
+      s.naturalness,
+      s.chatbot_frequency AS "chatbotFrequency",
+      s.aias_1 AS "aias1",
+      s.aias_2 AS "aias2",
+      s.aias_3 AS "aias3",
+      s.aias_4 AS "aias4",
+      s.quality_flags AS "qualityFlags",
+      s.posttest_completed_at AS "posttestCompletedAt",
+      s.completed_at AS "completedAt",
+      s.created_at AS "createdAt",
+      COALESCE(
+        (SELECT jsonb_agg(jsonb_build_object(
+          'role', m.role,
+          'content', m.content,
+          'exchangeNo', m.exchange_no,
+          'model', m.model,
+          'latencyMs', m.latency_ms,
+          'createdAt', m.created_at
+        ) ORDER BY m.id) FROM chat_messages m WHERE m.session_id = s.id),
+        '[]'::jsonb
+      ) AS conversation,
+      COALESCE(
+        (SELECT jsonb_agg(jsonb_build_object(
+          'type', e.event_type,
+          'metadata', e.metadata,
+          'createdAt', e.created_at
+        ) ORDER BY e.id) FROM study_events e WHERE e.session_id = s.id),
+        '[]'::jsonb
+      ) AS events
+    FROM study_sessions s
+    ORDER BY s.created_at
+  `);
+  return result.rows;
+}
+
+export async function closeDb() {
+  await pool.end();
+}

@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: animalia-chat-study
+    runtime: node
+    plan: free
+    region: frankfurt
+    buildCommand: pnpm install --frozen-lockfile
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: animalia-study-db
+          property: connectionString
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: CLAUDE_MODEL
+        value: claude-sonnet-4-6
+      - key: ADMIN_EXPORT_TOKEN
+        generateValue: true
+
+databases:
+  - name: animalia-study-db
+    plan: free
+    region: frankfurt
+    databaseName: animalia_study
+    user: animalia_study

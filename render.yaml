@@ -13,11 +13,11 @@ services:
           name: animalia-study-db
           property: connectionString
       - key: AI_PROVIDER
-        value: openrouter
-      - key: OPENROUTER_API_KEY
+        value: claude
+      - key: ANTHROPIC_API_KEY
         sync: false
-      - key: OPENROUTER_MODEL
-        value: nvidia/nemotron-3.5-lightning:free
+      - key: CLAUDE_MODEL
+        value: claude-haiku-5-5
       - key: ADMIN_EXPORT_TOKEN
         generateValue: true
 

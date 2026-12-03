@@ -1,6 +1,6 @@
 import { OPENING_MESSAGES, buildSystemPrompt, ensureFinalSentence } from './prompts.js';
 
-const PROVIDER = (process.env.AI_PROVIDER || 'gemini').toLowerCase();
+const PROVIDER = (process.env.AI_PROVIDER || 'claude').toLowerCase();
 const GEMINI_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
 
 function makeError(message, code, retryable = false) {
@@ -158,7 +158,9 @@ async function getOpenRouterReply({ condition, exchangeNumber, history, userCont
       const data = await response.json().catch(() => ({}));
       if (!response.ok) {
         // Log only error type and code, never participant messages or secrets.
-        console.warn('[OpenRouter]', JSON.stringify({ model, httpStatus: response.status, type: data.error?.type, code: data.error?.code, attempt: attempt + 1 }));
+        const detail = String(data.error?.message || '');
+        const reason = /zero.data.retention|data.policy|data.collection|privacy|\bzdr\b/i.test(detail) ? 'PRIVACY_FILTER' : /data region|region|residency/i.test(detail) ? 'REGION_FILTER' : /no endpoints?|no providers?/i.test(detail) ? 'NO_ELIGIBLE_ENDPOINT' : /model.*(not found|invalid|unknown)|invalid model/i.test(detail) ? 'MODEL_NOT_FOUND' : 'OTHER_OR_UNKNOWN';
+        console.warn('[OpenRouter]', JSON.stringify({ model, httpStatus: response.status, code: data.error?.code, reason, attempt: attempt + 1 }));
         throw makeError(`OpenRouter API: ${response.status}`, `AI_HTTP_${response.status}`, response.status >= 500);
       }
       if (data.error || data.choices?.[0]?.error) {

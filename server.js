@@ -19,6 +19,8 @@ import {
   startChat,
 } from './lib/db.js';
 import { getAIReply } from './lib/ai.js';
+import { buildStudyWorkbook } from './lib/export-xlsx.js';
+import { buildJamoviCsv } from './lib/export-jamovi.js';
 import { validateDemographics, validateMessage, validatePosttest } from './lib/validation.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -253,6 +255,22 @@ app.get('/api/admin/export.csv', requireAdmin, asyncRoute(async (_request, respo
   response.setHeader('Content-Type', 'text/csv; charset=utf-8');
   response.setHeader('Content-Disposition', `attachment; filename="animalia-study-${dateStamp()}.csv"`);
   response.send(`\uFEFF${toCsv(rows)}`);
+}));
+
+app.get('/api/admin/export.xlsx', requireAdmin, asyncRoute(async (_request, response) => {
+  const workbook = buildStudyWorkbook(await exportStudyData());
+  response.setHeader('Cache-Control', 'no-store');
+  response.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  response.setHeader('Content-Disposition', `attachment; filename="animalia-study-${dateStamp()}.xlsx"`);
+  response.send(workbook);
+}));
+
+app.get('/api/admin/export-jamovi.csv', requireAdmin, asyncRoute(async (_request, response) => {
+  const csv = buildJamoviCsv(await exportStudyData());
+  response.setHeader('Cache-Control', 'no-store');
+  response.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  response.setHeader('Content-Disposition', `attachment; filename="animalia-jamovi-${dateStamp()}.csv"`);
+  response.send(csv);
 }));
 
 app.use('/api', (_request, response) => {

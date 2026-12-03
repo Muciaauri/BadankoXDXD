@@ -12,10 +12,12 @@ services:
         fromDatabase:
           name: animalia-study-db
           property: connectionString
-      - key: ANTHROPIC_API_KEY
+      - key: AI_PROVIDER
+        value: gemini
+      - key: GEMINI_API_KEY
         sync: false
-      - key: CLAUDE_MODEL
-        value: claude-sonnet-4-6
+      - key: GEMINI_MODEL
+        value: gemini-2.5-flash
       - key: ADMIN_EXPORT_TOKEN
         generateValue: true
 

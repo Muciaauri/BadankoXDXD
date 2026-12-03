@@ -18,7 +18,7 @@ import {
   savePosttest,
   startChat,
 } from './lib/db.js';
-import { getClaudeReply } from './lib/claude.js';
+import { getAIReply } from './lib/ai.js';
 import { validateDemographics, validateMessage, validatePosttest } from './lib/validation.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -171,7 +171,7 @@ app.post('/api/sessions/:id/chat/message', asyncRoute(async (request, response) 
   }
 
   try {
-    const reply = await getClaudeReply({
+    const reply = await getAIReply({
       condition: turn.condition,
       exchangeNumber: turn.exchangeNumber,
       history: turn.messages,
@@ -195,8 +195,8 @@ app.post('/api/sessions/:id/chat/message', asyncRoute(async (request, response) 
       isCompleted: turn.exchangeNumber === 6,
     });
   } catch (error) {
-    await abortTurn(credentials.id, credentials.tokenHash, error.code || 'CLAUDE_UNKNOWN');
-    console.error('Claude request failed:', error.code || error.message);
+    await abortTurn(credentials.id, credentials.tokenHash, error.code || 'AI_UNKNOWN');
+    console.error('AI request failed:', error.code || error.message);
     response.status(502).json({
       message: 'Asystent chwilowo nie może odpowiedzieć. Twoja wiadomość nie została zapisana — spróbuj ponownie.',
     });

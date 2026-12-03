@@ -13,11 +13,11 @@ services:
           name: animalia-study-db
           property: connectionString
       - key: AI_PROVIDER
-        value: gemini
-      - key: GEMINI_API_KEY
+        value: openrouter
+      - key: OPENROUTER_API_KEY
         sync: false
-      - key: GEMINI_MODEL
-        value: gemini-2.5-flash
+      - key: OPENROUTER_MODEL
+        value: nvidia/nemotron-3.5-lightning:free
       - key: ADMIN_EXPORT_TOKEN
         generateValue: true
 

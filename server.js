@@ -206,7 +206,11 @@ app.post('/api/sessions/:id/chat/message', asyncRoute(async (request, response) 
 app.post('/api/sessions/:id/link-click', asyncRoute(async (request, response) => {
   const credentials = sessionCredentials(request, response);
   if (!credentials) return;
-  const phase = request.body?.phase === 'debrief' ? 'debrief' : 'outcome';
+  const phase = request.body?.phase;
+  if (phase !== 'outcome' && phase !== 'debrief') {
+    response.status(400).json({ message: 'Nieprawidłowy etap kliknięcia.' });
+    return;
+  }
   const saved = await recordLinkClick(credentials.id, credentials.tokenHash, phase);
   if (!saved) {
     response.status(409).json({ message: 'Kliknięcia nie można zapisać na tym etapie.' });

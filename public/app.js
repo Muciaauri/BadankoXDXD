@@ -44,13 +44,14 @@ const elements = {
   typing: document.querySelector('#typing-indicator'),
   chatCompleteActions: document.querySelector('#chat-complete-actions'),
   chatContinue: document.querySelector('#chat-continue'),
-  animaliaLink: document.querySelector('#animalia-link'),
-  supportContinue: document.querySelector('#support-continue'),
+  supportYes: document.querySelector('#support-yes'),
+  supportNo: document.querySelector('#support-no'),
   supportStatus: document.querySelector('#support-status'),
   posttestForm: document.querySelector('#posttest-form'),
   posttestStatus: document.querySelector('#posttest-status'),
   aiasItems: document.querySelector('#aias-items'),
   debriefLink: document.querySelector('#debrief-link'),
+  debriefCondition: document.querySelector('#debrief-condition'),
   previewBanner: document.querySelector('#preview-banner'),
 };
 
@@ -58,6 +59,14 @@ let credentials = readCredentials();
 let currentMessages = [];
 let chatComplete = false;
 let previewState = readPreviewState();
+let activeScreen = 'consent';
+let chatStarted = false;
+let outcomeClosed = false;
+let navigationBusy = false;
+const backTargets = Object.freeze({ chat: 'demographics' });
+const backNav = document.querySelector('#back-navigation');
+const backButton = document.querySelector('#back-button');
+const consentNext = document.querySelector('#consent-next');
 
 buildLikertScales();
 buildAiasItems();
@@ -79,10 +88,13 @@ function bindEvents() {
     }
   });
   elements.chatContinue.addEventListener('click', () => showScreen('support'));
-  elements.supportContinue.addEventListener('click', () => showScreen('posttest'));
+  elements.supportYes.addEventListener('click', () => continueFromSupport(true));
+  elements.supportNo.addEventListener('click', () => continueFromSupport(false));
+  backButton.addEventListener('click', () => {
+    if (!navigationBusy && chatStarted && activeScreen === 'chat' && !outcomeClosed) showScreen(backTargets.chat);
+  });
   elements.posttestForm.addEventListener('submit', handlePosttest);
   elements.withdraw.addEventListener('click', withdrawConsent);
-  elements.animaliaLink.addEventListener('click', () => recordLinkClick('outcome', elements.supportStatus));
   elements.debriefLink.addEventListener('click', () => recordLinkClick('debrief'));
 }
 
@@ -91,27 +103,48 @@ async function resumeSession() {
     showScreen('consent');
     return;
   }
+  setBusy(consentNext, true);
   try {
     const state = await api(`/api/sessions/${credentials.id}/state`);
+    chatStarted = ['chat_active', 'chat_complete', 'complete'].includes(state.status);
+    outcomeClosed = Boolean(state.outcomeClosed || state.status === 'complete');
+    if (state.demographics) populateDemographics(state.demographics);
+    if (chatStarted) {
+      currentMessages = state.messages || [];
+      chatComplete = state.status === 'chat_complete' || state.status === 'complete';
+      renderChat(currentMessages, state.userCount, chatComplete);
+    }
     if (state.status === 'consented') {
       showScreen('demographics');
     } else if (state.status === 'demographics_complete' || state.status === 'chat_active') {
       await enterChat();
     } else if (state.status === 'chat_complete') {
-      showScreen('support');
+      showScreen(outcomeClosed ? 'posttest' : 'support');
     } else if (state.status === 'complete') {
+      renderDebriefCondition(state.condition);
       showScreen('debrief');
     } else {
       showScreen('consent');
     }
   } catch (_error) {
-    clearCredentials();
-    showScreen('consent');
+    // A temporary connection failure must not silently create a new participant.
+    if (_error.httpStatus === 404 || _error.httpStatus === 401) {
+      clearCredentials();
+      showScreen('consent');
+    } else {
+      setStatus(elements.consentStatus, 'Nie udało się wznowić sesji. Odśwież stronę, aby spróbować ponownie.');
+      return;
+    }
+  } finally {
+    setBusy(consentNext, false);
+    if (credentials && activeScreen === 'consent') setBusy(consentNext, true);
   }
 }
 
 async function handleConsent(event) {
   event.preventDefault();
+  if (navigationBusy) return;
+  if (credentials) { showScreen('demographics'); return; }
   const button = event.submitter;
   setBusy(button, true);
   setStatus(elements.consentStatus, 'Rozpoczynam anonimową sesję…', false);
@@ -138,9 +171,13 @@ async function handleConsent(event) {
 
 async function handleDemographics(event) {
   event.preventDefault();
+  if (navigationBusy) return;
+  if (activeScreen !== 'demographics' || outcomeClosed) return;
+  const returningToChat = chatStarted;
   const button = event.submitter;
   const form = new FormData(elements.demographicsForm);
   setBusy(button, true);
+  for (const field of elements.demographicsForm.querySelectorAll('input')) field.disabled = true;
   setStatus(elements.demographicsStatus, 'Zapisuję odpowiedzi…', false);
   try {
     await api(`/api/sessions/${credentials.id}/demographics`, {
@@ -152,10 +189,15 @@ async function handleDemographics(event) {
       },
     });
     setStatus(elements.demographicsStatus, '');
-    await enterChat();
+    if (returningToChat) {
+      showScreen('chat');
+    } else {
+      await enterChat();
+    }
   } catch (error) {
     setStatus(elements.demographicsStatus, error.message);
   } finally {
+    for (const field of elements.demographicsForm.querySelectorAll('input')) field.disabled = false;
     setBusy(button, false);
   }
 }
@@ -166,6 +208,8 @@ async function enterChat() {
   setStatus(elements.chatStatus, 'Przygotowuję rozmowę…', false);
   try {
     const result = await api(`/api/sessions/${credentials.id}/chat/start`, { method: 'POST' });
+    chatStarted = true;
+    backNav.classList.toggle('hidden', activeScreen !== 'chat' || outcomeClosed);
     currentMessages = result.messages;
     chatComplete = result.isCompleted;
     renderChat(result.messages, result.userCount, result.isCompleted);
@@ -175,12 +219,13 @@ async function enterChat() {
     setStatus(elements.chatStatus, error.message);
   } finally {
     setChatBusy(false);
+    if (!chatStarted) { elements.chatInput.disabled = true; elements.chatSend.disabled = true; }
   }
 }
 
 async function sendChatMessage() {
   const content = elements.chatInput.value.trim();
-  if (!content || chatComplete) return;
+  if (!content || !chatStarted || chatComplete || navigationBusy || activeScreen !== 'chat') return;
   if (content.length < 2) {
     setStatus(elements.chatStatus, 'Napisz nieco dłuższą odpowiedź.');
     return;
@@ -237,9 +282,44 @@ function renderChat(messages, userCount, isCompleted) {
 }
 
 function setChatBusy(busy) {
-  if (chatComplete) return;
-  elements.chatInput.disabled = busy;
-  elements.chatSend.disabled = busy;
+  setNavigationBusy(busy);
+  elements.chatInput.disabled = busy || chatComplete;
+  elements.chatSend.disabled = busy || chatComplete;
+}
+
+function setNavigationBusy(busy) {
+  navigationBusy = busy;
+  backButton.disabled = busy;
+  elements.chatContinue.disabled = busy;
+  elements.supportYes.disabled = busy || outcomeClosed;
+  elements.supportNo.disabled = busy || outcomeClosed;
+  elements.withdraw.disabled = busy;
+}
+
+function populateDemographics(data) {
+  elements.age.value = data.age;
+  elements.ageOutput.value = data.age;
+  elements.demographicsForm.elements.educationYears.value = data.educationYears;
+  for (const radio of elements.demographicsForm.querySelectorAll('input[name="gender"]')) {
+    radio.checked = radio.value === data.gender;
+  }
+}
+
+async function continueFromSupport(wantsToOpen) {
+  if (navigationBusy || activeScreen !== 'support' || !credentials) return;
+  if (outcomeClosed) { showScreen('posttest'); return; }
+  setNavigationBusy(true);
+  setStatus(elements.supportStatus, 'Zapisuję odpowiedź…', false);
+  try {
+    await api(`/api/sessions/${credentials.id}/outcome/intention`, {
+      method: 'POST', body: { wantsToOpen },
+    });
+    outcomeClosed = true;
+    setStatus(elements.supportStatus, '');
+    showScreen('posttest');
+  } catch (error) {
+    setStatus(elements.supportStatus, error.message);
+  } finally { setNavigationBusy(false); }
 }
 
 function countUsers(messages) {
@@ -263,13 +343,14 @@ function recordLinkClick(phase, statusElement) {
 
 async function handlePosttest(event) {
   event.preventDefault();
+  if (navigationBusy) return;
   const button = event.submitter;
   const form = new FormData(elements.posttestForm);
   const aias = [1, 2, 3, 4].map((index) => Number(form.get(`aias${index}`)));
   setBusy(button, true);
   setStatus(elements.posttestStatus, 'Zapisuję odpowiedzi…', false);
   try {
-    await api(`/api/sessions/${credentials.id}/posttest`, {
+    const result = await api(`/api/sessions/${credentials.id}/posttest`, {
       method: 'PATCH',
       body: {
         comfort: Number(form.get('comfort')),
@@ -279,6 +360,7 @@ async function handlePosttest(event) {
       },
     });
     setStatus(elements.posttestStatus, '');
+    renderDebriefCondition(result.condition);
     showScreen('debrief');
   } catch (error) {
     setStatus(elements.posttestStatus, error.message);
@@ -287,19 +369,33 @@ async function handlePosttest(event) {
   }
 }
 
+function renderDebriefCondition(condition) {
+  const descriptions = {
+    factual: ['Warunek rzeczowy (faktologiczny).', ' W tym warunku chatbot miał posługiwać się stylem opartym na faktach i informacjach.'],
+    emotional: ['Warunek emocjonalny.', ' W tym warunku chatbot miał posługiwać się stylem odwołującym się do emocji i empatii.'],
+  };
+  const description = Object.hasOwn(descriptions, condition) ? descriptions[condition] : null;
+  const target = elements.debriefCondition;
+  target.replaceChildren();
+  target.classList.toggle('hidden', !description);
+  if (!description) return;
+  const heading = document.createElement('strong');
+  heading.textContent = `Twój warunek eksperymentalny: ${description[0]}`;
+  target.append(heading, document.createTextNode(description[1] + ' W badaniu zastosowano dwa warunki eksperymentalne.'));
+}
+
 async function withdrawConsent() {
-  if (!credentials) return;
+  if (!credentials || navigationBusy) return;
   const confirmed = window.confirm('Czy na pewno chcesz wycofać zgodę? Cała sesja, odpowiedzi i rozmowa zostaną trwale usunięte.');
   if (!confirmed) return;
-  elements.withdraw.disabled = true;
+  setNavigationBusy(true);
   try {
     await api(`/api/sessions/${credentials.id}`, { method: 'DELETE' });
     clearCredentials();
     showScreen('withdrawn');
   } catch (error) {
     window.alert(error.message);
-    elements.withdraw.disabled = false;
-  }
+  } finally { setNavigationBusy(false); }
 }
 
 function buildLikertScales() {
@@ -356,10 +452,20 @@ function buildAiasItems() {
 }
 
 function showScreen(name) {
+  activeScreen = name;
+  backNav.classList.toggle('hidden', name !== 'chat' || !chatStarted || outcomeClosed);
+  const consentCheck = elements.consentForm.elements.consent;
+  if (credentials) consentCheck.checked = true;
+  consentCheck.disabled = Boolean(credentials);
+  consentNext.textContent = credentials ? 'Wróć do danych podstawowych →' : 'Rozpocznij badanie →';
+  document.querySelector('#demographics-review').classList.toggle('hidden', !chatStarted);
+  elements.demographicsForm.querySelector('button[type="submit"]').textContent = chatStarted ? 'Zapisz i wróć do rozmowy →' : 'Przejdź do rozmowy →';
+  elements.supportYes.disabled = navigationBusy || outcomeClosed;
+  elements.supportNo.disabled = navigationBusy || outcomeClosed;
   for (const screen of Object.values(screens)) screen.classList.remove('is-active');
   screens[name].classList.add('is-active');
   elements.progress.style.width = `${progressByScreen[name]}%`;
-  elements.withdraw.classList.toggle('hidden', !credentials || name === 'consent' || name === 'debrief' || name === 'withdrawn');
+  elements.withdraw.classList.toggle('hidden', !credentials || name === 'debrief' || name === 'withdrawn');
   document.title = name === 'debrief' ? 'Badanie zakończone' : 'Badanie rozmowy o pomocy zwierzętom';
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
@@ -377,7 +483,11 @@ async function api(url, options = {}) {
   });
   if (response.status === 204) return null;
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.message || 'Nie udało się połączyć z serwerem.');
+  if (!response.ok) {
+    const error = new Error(data.message || 'Nie udało się połączyć z serwerem.');
+    error.httpStatus = response.status;
+    throw error;
+  }
   return data;
 }
 
@@ -398,12 +508,20 @@ async function previewApi(url, options = {}) {
   if (url.endsWith('/state') && method === 'GET') {
     return {
       status: previewState.status || 'consented',
+      ...(previewState.status === 'complete' ? { condition: previewState.condition } : {}),
       messages: previewState.messages || [],
       userCount: previewState.userCount || 0,
+      demographics: previewState.demographics || null,
+      outcomeClosed: Boolean(previewState.outcomeClosed),
+      outcomeIntention: previewState.outcomeIntention ?? null,
     };
   }
   if (url.endsWith('/demographics') && method === 'PATCH') {
-    previewState.status = 'demographics_complete';
+    if (!['consented', 'demographics_complete', 'chat_active', 'chat_complete'].includes(previewState.status) || previewState.outcomeClosed || previewState.outcomeLinkClicked) {
+      throw new Error('Nie można zapisać danych na tym etapie badania.');
+    }
+    previewState.demographics = options.body;
+    if (previewState.status === 'consented') previewState.status = 'demographics_complete';
     savePreviewState();
     return { ok: true };
   }
@@ -434,11 +552,30 @@ async function previewApi(url, options = {}) {
       isCompleted: exchange >= 6,
     };
   }
-  if (url.endsWith('/link-click') && method === 'POST') return null;
+  if (url.endsWith('/link-click') && method === 'POST') {
+    if (options.body.phase !== 'debrief' || previewState.status !== 'complete') throw new Error('Nieprawidłowy etap.');
+    previewState.debriefLinkClicked = true;
+    savePreviewState();
+    return null;
+  }
+  if (url.endsWith('/outcome/intention') && method === 'POST') {
+    const value = options.body.wantsToOpen;
+    if (typeof value !== 'boolean') throw new Error('Nieprawidłowa odpowiedź.');
+    if (previewState.outcomeClosed) {
+      if (previewState.outcomeIntention === value) return null;
+      throw new Error('Etap został zakończony.');
+    }
+    if (previewState.status !== 'chat_complete') throw new Error('Nieprawidłowy etap.');
+    previewState.outcomeIntention = value;
+    previewState.outcomeClosed = true;
+    savePreviewState();
+    return null;
+  }
   if (url.endsWith('/posttest') && method === 'PATCH') {
+    if (!previewState.outcomeClosed) throw new Error('Najpierw wybierz odpowiedź.');
     previewState.status = 'complete';
     savePreviewState();
-    return { ok: true };
+    return { ok: true, condition: previewState.condition };
   }
   if (method === 'DELETE') {
     localStorage.removeItem(PREVIEW_STORAGE_KEY);
@@ -482,6 +619,7 @@ function savePreviewState() {
 function setBusy(button, busy) {
   if (!button) return;
   button.disabled = busy;
+  setNavigationBusy(busy);
 }
 
 function setStatus(element, message, isError = true) {

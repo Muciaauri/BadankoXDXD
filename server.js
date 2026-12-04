@@ -6,6 +6,7 @@ import {
   abortTurn,
   beginTurn,
   closeDb,
+  saveOutcomeIntention,
   completeTurn,
   createSession,
   deleteSession,
@@ -40,7 +41,7 @@ app.use((request, response, next) => {
   next();
 });
 app.use(express.json({ limit: '32kb' }));
-app.use(express.static(path.join(__dirname, 'public'), { maxAge: '1h', etag: true }));
+app.use(express.static(path.join(__dirname, 'public'), { maxAge: '1h', etag: true, setHeaders(response, filename) { if (filename.endsWith('.html')) response.setHeader('Cache-Control', 'no-cache'); } }));
 
 function asyncRoute(handler) {
   return (request, response, next) => Promise.resolve(handler(request, response, next)).catch(next);
@@ -209,13 +210,27 @@ app.post('/api/sessions/:id/link-click', asyncRoute(async (request, response) =>
   const credentials = sessionCredentials(request, response);
   if (!credentials) return;
   const phase = request.body?.phase;
-  if (phase !== 'outcome' && phase !== 'debrief') {
+  if (phase !== 'debrief') {
     response.status(400).json({ message: 'Nieprawidłowy etap kliknięcia.' });
     return;
   }
   const saved = await recordLinkClick(credentials.id, credentials.tokenHash, phase);
   if (!saved) {
     response.status(409).json({ message: 'Kliknięcia nie można zapisać na tym etapie.' });
+    return;
+  }
+  response.status(204).end();
+}));
+
+app.post('/api/sessions/:id/outcome/intention', asyncRoute(async (request, response) => {
+  const credentials = sessionCredentials(request, response);
+  if (!credentials) return;
+  if (typeof request.body?.wantsToOpen !== 'boolean') {
+    response.status(400).json({ message: 'Wybierz jedną z dwóch odpowiedzi.' });
+    return;
+  }
+  if (!await saveOutcomeIntention(credentials.id, credentials.tokenHash, request.body.wantsToOpen)) {
+    response.status(409).json({ message: 'Nie można zapisać wyboru na tym etapie. Odśwież stronę, aby wznowić sesję.' });
     return;
   }
   response.status(204).end();
@@ -234,7 +249,8 @@ app.patch('/api/sessions/:id/posttest', asyncRoute(async (request, response) => 
     response.status(409).json({ message: 'Nie można zapisać odpowiedzi na tym etapie.' });
     return;
   }
-  response.json({ ok: true });
+  response.setHeader('Cache-Control', 'no-store');
+  response.json({ ok: true, condition: saved });
 }));
 
 app.get('/api/admin/export.json', requireAdmin, asyncRoute(async (_request, response) => {

@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="no-referrer">
+  <title>Panel badacza · Animalia</title>
+  <link rel="stylesheet" href="/admin.css">
+  <script src="/admin.js" defer></script>
+</head>
+<body>
+<main>
+  <header><span class="eyebrow">ANIMALIA · PANEL BADACZA</span><button id="logout" class="quiet" type="button" hidden>Wyloguj</button></header>
+  <h1>Wyniki badania</h1>
+  <p class="muted intro">Pobieranie danych i monitorowanie przebiegu badania.</p>
+  <section id="login" class="card">
+    <h2>Dostęp administratora</h2>
+    <p class="muted">Wprowadź klucz ADMIN_EXPORT_TOKEN z ustawień Render.</p>
+    <form id="login-form" autocomplete="off">
+      <label for="token">Klucz administratora</label>
+      <div class="token-row"><input id="token" type="password" required autocomplete="off" autocapitalize="none" spellcheck="false"><button id="show-token" type="button" class="quiet" aria-label="Pokaż klucz">Pokaż</button></div>
+      <button id="login-button" type="submit" class="primary">Otwórz panel</button>
+    </form>
+  </section>
+  <p id="status" role="status" aria-live="polite" class="status"></p>
+  <div id="dashboard" hidden>
+    <section class="card">
+      <div class="heading"><h2>Sesje badania</h2><button id="refresh" type="button" class="quiet">Odśwież</button></div>
+      <div class="metrics"><div><span>Rozpoczęte</span><strong id="total">—</strong></div><div><span>Ukończone</span><strong id="completed">—</strong></div><div><span>Nieukończone</span><strong id="incomplete">—</strong></div><div><span>Ukończenie</span><strong id="rate">—</strong></div></div>
+      <p class="small muted" id="updated">Oczekiwanie na dane.</p>
+      <p class="small muted">Liczniki obejmują wszystkie sesje w bazie, również testowe. Nie oznaczają liczby unikalnych osób.</p>
+    </section>
+    <section class="card">
+      <h2>Warunki eksperymentalne</h2>
+      <p class="muted small">Ukończone / wszystkie rozpoczęte sesje</p>
+      <div class="group"><div><span>Emocjonalny</span><strong id="emotional">—</strong></div><progress id="emotional-bar" max="1" value="0" aria-label="Ukończenie w warunku emocjonalnym"></progress></div>
+      <div class="group"><div><span>Rzeczowy</span><strong id="factual">—</strong></div><progress id="factual-bar" max="1" value="0" aria-label="Ukończenie w warunku rzeczowym"></progress></div>
+      <div class="sub"><span>Ukończone sesje z pomiarem deklaracji (intention_v1)</span><strong id="current-completed">—</strong></div>
+      <p class="small muted">Wersja pomiaru nie odróżnia pilotażu od właściwej rekrutacji.</p>
+    </section>
+    <section class="card">
+      <h2>Pobierz aktualne wyniki</h2>
+      <div class="downloads">
+        <button class="download primary" type="button" data-format="xlsx"><span><b>Excel (.xlsx)</b><small>Podsumowanie, uczestnicy i rozmowy</small></span><span aria-hidden="true">↓</span></button>
+        <button class="download" type="button" data-format="jamovi"><span><b>jamovi (.csv)</b><small>Dane do analiz statystycznych i treść rozmów</small></span><span aria-hidden="true">↓</span></button>
+        <button class="download" type="button" data-format="json"><span><b>Kopia danych (.json)</b><small>Pełny eksport źródłowy</small></span><span aria-hidden="true">↓</span></button>
+      </div>
+      <a id="download-again" class="manual-download" hidden>Pobierz przygotowany plik ponownie</a>
+      <p class="small muted">Na iPhonie sprawdź Pliki → Pobrane, a na Androidzie folder Pobrane. Zabezpiecz pliki zawierające rozmowy i dane uczestników.</p>
+    </section>
+    <p class="small muted footer">Podsumowanie odświeża się co 30 sekund, kiedy panel jest widoczny. Każdy eksport jest generowany na nowo.</p>
+  </div>
+</main>
+</body>
+</html>

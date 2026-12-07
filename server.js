@@ -14,6 +14,7 @@ import {
   getParticipantState,
   hashSessionToken,
   initDb,
+  pool,
   recordLinkClick,
   saveDemographics,
   savePosttest,
@@ -41,7 +42,13 @@ app.use((request, response, next) => {
   next();
 });
 app.use(express.json({ limit: '32kb' }));
-app.use(express.static(path.join(__dirname, 'public'), { maxAge: '1h', etag: true, setHeaders(response, filename) { if (filename.endsWith('.html')) response.setHeader('Cache-Control', 'no-cache'); } }));
+app.use((request, response, next) => {
+  if (request.path === '/admin' || request.path.startsWith('/admin.') || request.path.startsWith('/api/admin/')) {
+    response.setHeader('Cache-Control', 'no-store');
+  }
+  next();
+});
+app.use(express.static(path.join(__dirname, 'public'), { maxAge: '1h', etag: true, setHeaders(response, filename) { if (path.basename(filename).startsWith('admin.')) response.setHeader('Cache-Control', 'no-store'); else if (filename.endsWith('.html')) response.setHeader('Cache-Control', 'no-cache'); } }));
 
 function asyncRoute(handler) {
   return (request, response, next) => Promise.resolve(handler(request, response, next)).catch(next);
@@ -251,6 +258,23 @@ app.patch('/api/sessions/:id/posttest', asyncRoute(async (request, response) => 
   }
   response.setHeader('Cache-Control', 'no-store');
   response.json({ ok: true, condition: saved });
+}));
+
+app.get('/admin', (_request, response) => {
+  response.setHeader('Cache-Control', 'no-store');
+  response.sendFile(path.join(__dirname, 'public', 'admin.html'), { cacheControl: false });
+});
+
+app.get('/api/admin/summary', requireAdmin, asyncRoute(async (_request, response) => {
+  const result = await pool.query(`
+    SELECT condition, outcome_measurement AS measurement,
+           COUNT(*)::int AS total,
+           COUNT(*) FILTER (WHERE status = 'complete' AND posttest_completed_at IS NOT NULL)::int AS completed
+    FROM study_sessions
+    GROUP BY condition, outcome_measurement
+  `);
+  response.setHeader('Cache-Control', 'no-store');
+  response.json({ updatedAt: new Date().toISOString(), groups: result.rows });
 }));
 
 app.get('/api/admin/export.json', requireAdmin, asyncRoute(async (_request, response) => {

@@ -39,6 +39,19 @@
       <div class="sub"><span>Ukończone sesje z pomiarem deklaracji (intention_v1)</span><strong id="current-completed">—</strong></div>
       <p class="small muted">Wersja pomiaru nie odróżnia pilotażu od właściwej rekrutacji.</p>
     </section>
+    <section class="card" aria-labelledby="assignment-title">
+      <h2 id="assignment-title">Jednorazowy przydział</h2>
+      <p class="muted small">Dotyczy najbliższej nowej sesji po wyrażeniu zgody, nie osoby, która już rozpoczęła badanie. Po jednym przydziale system wróci do automatycznego algorytmu, także jeśli ta sesja zostanie porzucona.</p>
+      <p id="override-status" role="status" aria-live="polite">Oczekiwanie na dane.</p>
+      <fieldset id="override-controls" class="filter-panel" disabled>
+        <legend>Warunek kolejnej sesji</legend>
+        <label for="override-condition">Wybierz warunek</label>
+        <select id="override-condition"><option value="factual">Rzeczowy (faktologiczny)</option><option value="emotional">Emocjonalny</option></select>
+        <p><button id="override-arm" class="primary" type="button" disabled>Ustaw jednorazowo</button></p>
+        <button id="override-cancel" class="quiet" type="button" disabled>Anuluj oczekujący przydział</button>
+      </fieldset>
+      <p class="small muted">Ręczny przydział jest rejestrowany w bazie oraz w eksportach. Nie zmienia wcześniejszych sesji. Jeśli chcesz mieć pewność, która osoba otrzyma przydział, nie otwieraj sesji testowej i uwzględnij równoczesne wejścia.</p>
+    </section>
     <section class="card">
       <h2>Pobierz aktualne wyniki</h2>
       <fieldset id="export-filter" class="filter-panel">

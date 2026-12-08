@@ -1,6 +1,7 @@
 'use strict';
 const $ = (id) => document.getElementById(id);
 let token = '', generation = 0, pending = false, downloading = false, objectUrl = null;
+let overrideState, overrideBusy = false, overrideRevision = 0;
 const routes = { xlsx: ['/api/admin/export.xlsx', 'xlsx'], jamovi: ['/api/admin/export-jamovi.csv', 'csv'], json: ['/api/admin/export.json', 'json'] };
 const status = (message) => { $('status').textContent = message; };
 function clearDownload() {
@@ -11,6 +12,7 @@ function clearDownload() {
   $('download-again').removeAttribute('download');
 }
 function logout(message = '') {
+  overrideRevision++; overrideState = undefined; overrideBusy = false; renderOverride();
   generation++; token = ''; pending = false; downloading = false; clearDownload();
   $('token').value = ''; $('token').type = 'password'; $('show-token').textContent = 'Pokaż'; $('show-token').setAttribute('aria-label','Pokaż klucz');
   $('export-filter').disabled = false; $('dashboard').hidden = true; $('logout').hidden = true; $('login').hidden = false;
@@ -52,15 +54,58 @@ function render(data) {
   for (const [name,g] of Object.entries(groups)) { $(name).textContent = `${g.completed} / ${g.total}`; $(`${name}-bar`).max = Math.max(1,g.total); $(`${name}-bar`).value = g.completed; }
   $('updated').textContent = `Ostatnie odświeżenie: ${new Date(data.updatedAt).toLocaleString('pl-PL')}`;
 }
+function renderOverride() {
+  const o = overrideState;
+  const known = o === null || (o && ['pending','consumed','cancelled'].includes(o.state) && ['factual','emotional'].includes(o.condition));
+  const waiting = known && o?.state === 'pending';
+  const label = o?.condition === 'factual' ? 'rzeczowy' : 'emocjonalny';
+  const time = value => new Date(value).toLocaleString('pl-PL', {timeZone:'Europe/Warsaw'});
+  $('override-status').textContent = !known ? 'Nieznany stan – odśwież panel.' : waiting ? `Oczekuje: ${label}. Ustawiono ${time(o.requestedAt)}.` : o ? `Automatyczny przydział. Ostatnie wymuszenie: ${label}, ${o.state === 'consumed' ? 'wykorzystane' : 'anulowane'} ${time(o.resolvedAt)}.` : 'Automatyczny przydział. Brak oczekującego wymuszenia.';
+  $('override-controls').disabled = !known || overrideBusy;
+  $('override-condition').disabled = Boolean(waiting);
+  $('override-arm').disabled = !known || Boolean(waiting) || overrideBusy;
+  $('override-cancel').disabled = !waiting || overrideBusy;
+}
+async function changeOverride(cancel = false) {
+  if (!token || overrideBusy || overrideState === undefined) return;
+  if (cancel ? overrideState?.state !== 'pending' : overrideState?.state === 'pending') return;
+  const condition = $('override-condition').value;
+  const label = condition === 'factual' ? 'rzeczowy' : 'emocjonalny';
+  if (!window.confirm(cancel ? 'Anulować oczekujący ręczny przydział?' : `Ustawić jednorazowo warunek ${label} dla najbliższej nowej sesji? Zmiana zostanie zapisana w bazie.`)) return;
+  const id = cancel ? overrideState.id : crypto.randomUUID();
+  const version = generation, key = token;
+  overrideRevision++; overrideBusy = true; renderOverride();
+  try {
+    const response = await fetch('/api/admin/assignment-override' + (cancel ? '/' + encodeURIComponent(id) : ''), {
+      method: cancel ? 'DELETE' : 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+      ...(cancel ? {} : {body:JSON.stringify({id,condition})}), cache:'no-store', credentials:'omit', redirect:'error'
+    });
+    if (version !== generation) return;
+    if (response.status === 401) { logout('Nieprawidłowy klucz administratora.'); return; }
+    if (!response.ok && response.status !== 409) throw new Error('Nie udało się potwierdzić operacji.');
+    const data = await response.json();
+    if (version !== generation) return;
+    overrideState = data.override;
+    if (response.status === 409) status('Stan przydziału zmienił się. Sprawdź aktualny status.');
+    else status('Zapisano zmianę przydziału.');
+  } catch (error) {
+    if (version !== generation) return;
+    overrideState = undefined;
+    status('Nie można potwierdzić operacji. Odśwież panel i sprawdź stan przed ponowną próbą.');
+  } finally {
+    if (version === generation) { overrideBusy = false; renderOverride(); }
+  }
+}
 async function refresh(key = token, login = false) {
-  if (!key || pending) return;
+  if (!key || pending || overrideBusy) return;
+  const revision = overrideRevision;
   pending = true; const version = generation;
   $('refresh').disabled = true; $('login-button').disabled = true;
   if (login) status('Sprawdzam dostęp…');
   try {
     const data = await (await request('/api/admin/summary',key)).json();
     if (version !== generation) return;
-    render(data); token = key; $('token').value = ''; $('login').hidden = true; $('dashboard').hidden = false; $('logout').hidden = false;
+    render(data); if (revision === overrideRevision && !overrideBusy) { overrideState = data.assignmentOverride; renderOverride(); } token = key; $('token').value = ''; $('login').hidden = true; $('dashboard').hidden = false; $('logout').hidden = false;
     if (!downloading) status('');
   } catch (error) {
     if (version !== generation) return;
@@ -115,6 +160,9 @@ $('login-form').addEventListener('submit', event => { event.preventDefault(); co
 $('show-token').addEventListener('click', () => { const show = $('token').type === 'password'; $('token').type = show ? 'text' : 'password'; $('show-token').textContent = show ? 'Ukryj' : 'Pokaż'; $('show-token').setAttribute('aria-label',show?'Ukryj klucz':'Pokaż klucz'); });
 $('logout').addEventListener('click', () => logout());
 $('refresh').addEventListener('click', () => refresh());
+$('override-arm').addEventListener('click', () => changeOverride());
+$('override-cancel').addEventListener('click', () => changeOverride(true));
+renderOverride();
 document.querySelectorAll('[data-format]').forEach(button => button.addEventListener('click', () => download(button.dataset.format)));
 for (const id of ['filter-enabled','filter-by','filter-from','filter-to']) $(id).addEventListener('change', () => { clearDownload(); filterDescription(); });
 $('filter-reset').addEventListener('click', () => { $('filter-enabled').checked = true; $('filter-by').value = 'completed'; $('filter-from').value = '2026-12-08T17:00'; $('filter-to').value = ''; clearDownload(); filterDescription(); });

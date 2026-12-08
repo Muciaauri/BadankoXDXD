@@ -13,7 +13,7 @@ function clearDownload() {
 function logout(message = '') {
   generation++; token = ''; pending = false; downloading = false; clearDownload();
   $('token').value = ''; $('token').type = 'password'; $('show-token').textContent = 'Pokaż'; $('show-token').setAttribute('aria-label','Pokaż klucz');
-  $('dashboard').hidden = true; $('logout').hidden = true; $('login').hidden = false;
+  $('export-filter').disabled = false; $('dashboard').hidden = true; $('logout').hidden = true; $('login').hidden = false;
   $('login-button').disabled = false; $('refresh').disabled = false;
   for (const id of ['total','completed','incomplete','rate','emotional','factual','current-completed']) $(id).textContent = '—';
   for (const id of ['emotional-bar','factual-bar']) { $(id).max = 1; $(id).value = 0; }
@@ -23,7 +23,11 @@ function logout(message = '') {
 }
 async function request(path, key) {
   const response = await fetch(path, { headers: { Authorization: `Bearer ${key}` }, cache: 'no-store', credentials: 'omit', redirect: 'error' });
-  if (!response.ok) { const error = new Error(response.status === 401 ? 'Nieprawidłowy klucz administratora.' : `Nie udało się pobrać danych (HTTP ${response.status}).`); error.status = response.status; throw error; }
+  if (!response.ok) {
+    let message = response.status === 401 ? 'Nieprawidłowy klucz administratora.' : `Nie udało się pobrać danych (HTTP ${response.status}).`;
+    if (response.status === 400) { const data = await response.json().catch(() => null); if (typeof data?.message === 'string') message = data.message; }
+    const error = new Error(message); error.status = response.status; throw error;
+  }
   return response;
 }
 function render(data) {
@@ -58,31 +62,58 @@ async function refresh(key = token, login = false) {
     if (error.status === 401) logout(error.message); else status(error.status ? error.message : 'Brak połączenia lub nieprawidłowa odpowiedź serwera. Spróbuj ponownie.');
   } finally { if (version === generation) { pending = false; $('refresh').disabled = false; $('login-button').disabled = false; } }
 }
+function filterDescription() {
+  const enabled = $('filter-enabled').checked;
+  $('filter-fields').hidden = !enabled;
+  const from = $('filter-from').value, to = $('filter-to').value;
+  const mode = $('filter-by').value === 'completed' ? 'Ukończone' : 'Rozpoczęte';
+  $('filter-description').textContent = enabled ? `${mode}: ${from ? 'od '+from.replace('T',' ') : 'bez dolnej granicy'}${to ? ' do '+to.replace('T',' ')+' (wyłącznie)' : ' bez górnej granicy'}.` : 'Excel i jamovi: wszystkie sesje, również nieukończone i testowe.';
+}
+function exportQuery(format) {
+  if (format === 'json' || !$('filter-enabled').checked) return '';
+  const from = $('filter-from').value, to = $('filter-to').value;
+  if (!from && !to) throw new Error('Podaj co najmniej jedną granicę czasu.');
+  if (from && to && from >= to) throw new Error('Godzina końcowa musi być późniejsza niż początkowa.');
+  const q = new URLSearchParams({by:$('filter-by').value});
+  if (from) q.set('from',from);
+  if (to) q.set('to',to);
+  return '?'+q.toString();
+}
 async function download(format) {
   if (!token || downloading || !Object.hasOwn(routes,format)) return;
   const version = generation, key = token, [path,extension] = routes[format];
-  downloading = true; clearDownload();
+  let query;
+  try { query = exportQuery(format); } catch (error) { status(error.message); return; }
+  downloading = true; clearDownload(); $('export-filter').disabled = true;
   document.querySelectorAll('[data-format]').forEach(button => { button.disabled = true; });
   status('Przygotowuję plik…');
   try {
-    const response = await request(path,key);
+    const response = await request(path+query,key);
+    // Do not download the full database if a previous server version ignored the filter.
+    if (query && response.headers.get('X-Export-Filter') !== 'applied') {
+      const error = new Error('Serwer nie potwierdził zastosowania filtra. Wdróż aktualizację server.js.'); error.status = 409; throw error;
+    }
+    const count = response.headers.get('X-Export-Count');
     const blob = await response.blob();
     if (version !== generation) return;
     if (!blob.size || (response.headers.get('content-type') || '').includes('text/html')) throw new Error('Serwer nie zwrócił pliku.');
-    const filename = `Animalia_${format}_${new Date().toISOString().replace(/[:.]/g,'-')}.${extension}`;
+    const filename = `Animalia_${format}_${query ? "filtrowane" : "pelne"}_${new Date().toISOString().replace(/[:.]/g,'-')}.${extension}`;
     objectUrl = URL.createObjectURL(blob);
     const link = $('download-again'); link.href = objectUrl; link.download = filename; link.hidden = false;
-    link.click(); status('Plik gotowy. Jeśli pobieranie się nie rozpoczęło, użyj linku pod przyciskami.');
+    link.click(); status(`Plik gotowy${count !== null ? ' – liczba sesji: '+count : ''}. Jeśli pobieranie się nie rozpoczęło, użyj linku pod przyciskami.`);
   } catch(error) {
     if (version !== generation) return;
     if (error.status === 401) logout(error.message); else status(error.status ? error.message : 'Nie udało się pobrać pliku. Spróbuj ponownie.');
-  } finally { if (version === generation) { downloading = false; document.querySelectorAll('[data-format]').forEach(button => { button.disabled = false; }); } }
+  } finally { if (version === generation) { downloading = false; $('export-filter').disabled = false; document.querySelectorAll('[data-format]').forEach(button => { button.disabled = false; }); } }
 }
 $('login-form').addEventListener('submit', event => { event.preventDefault(); const key = $('token').value.trim(); if (key) refresh(key,true); });
 $('show-token').addEventListener('click', () => { const show = $('token').type === 'password'; $('token').type = show ? 'text' : 'password'; $('show-token').textContent = show ? 'Ukryj' : 'Pokaż'; $('show-token').setAttribute('aria-label',show?'Ukryj klucz':'Pokaż klucz'); });
 $('logout').addEventListener('click', () => logout());
 $('refresh').addEventListener('click', () => refresh());
 document.querySelectorAll('[data-format]').forEach(button => button.addEventListener('click', () => download(button.dataset.format)));
+for (const id of ['filter-enabled','filter-by','filter-from','filter-to']) $(id).addEventListener('change', () => { clearDownload(); filterDescription(); });
+$('filter-reset').addEventListener('click', () => { $('filter-enabled').checked = true; $('filter-by').value = 'completed'; $('filter-from').value = '2026-12-08T17:00'; $('filter-to').value = ''; clearDownload(); filterDescription(); });
+filterDescription();
 setInterval(() => { if (!document.hidden && token && !downloading) refresh(); },30000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && token && !downloading) refresh(); });
 window.addEventListener('pagehide', () => logout());

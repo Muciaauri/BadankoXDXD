@@ -41,15 +41,33 @@
     </section>
     <section class="card">
       <h2>Pobierz aktualne wyniki</h2>
+      <fieldset id="export-filter" class="filter-panel">
+        <legend>Zakres eksportu Excel i jamovi</legend>
+        <label class="filter-choice"><input type="checkbox" id="filter-enabled" checked> Tylko wybrany przedział czasu</label>
+        <div id="filter-fields">
+          <label for="filter-by">Filtruj według</label>
+          <select id="filter-by">
+            <option value="completed" selected>Ukończenia badania (tylko ukończone)</option>
+            <option value="started">Rozpoczęcia badania (utworzenie sesji)</option>
+          </select>
+          <label for="filter-from">Od (włącznie)</label>
+          <input id="filter-from" type="datetime-local" value="2026-12-08T17:00" min="2000-01-01T00:00" step="60">
+          <label for="filter-to">Do (bez wskazanej minuty, opcjonalnie)</label>
+          <input id="filter-to" type="datetime-local" min="2000-01-01T00:00" step="60">
+          <button id="filter-reset" type="button" class="quiet">Przywróć 8.12.2026, 17:00</button>
+          <p class="small muted">Czas polski (Europe/Warsaw), niezależnie od ustawień telefonu. Puste pole „Do” oznacza brak górnej granicy.</p>
+        </div>
+        <p id="filter-description" class="small muted" aria-live="polite"></p>
+      </fieldset>
       <div class="downloads">
         <button class="download primary" type="button" data-format="xlsx"><span><b>Excel (.xlsx)</b><small>Podsumowanie, uczestnicy i rozmowy</small></span><span aria-hidden="true">↓</span></button>
         <button class="download" type="button" data-format="jamovi"><span><b>jamovi (.csv)</b><small>Dane do analiz statystycznych i treść rozmów</small></span><span aria-hidden="true">↓</span></button>
-        <button class="download" type="button" data-format="json"><span><b>Kopia danych (.json)</b><small>Pełny eksport źródłowy</small></span><span aria-hidden="true">↓</span></button>
+        <button class="download" type="button" data-format="json"><span><b>Kopia danych (.json)</b><small>Pełny eksport źródłowy, zawsze bez filtra</small></span><span aria-hidden="true">↓</span></button>
       </div>
       <a id="download-again" class="manual-download" hidden>Pobierz przygotowany plik ponownie</a>
       <p class="small muted">Na iPhonie sprawdź Pliki → Pobrane, a na Androidzie folder Pobrane. Zabezpiecz pliki zawierające rozmowy i dane uczestników.</p>
     </section>
-    <p class="small muted footer">Podsumowanie odświeża się co 30 sekund, kiedy panel jest widoczny. Każdy eksport jest generowany na nowo.</p>
+    <p class="small muted footer">Podsumowanie odświeża się co 30 sekund, kiedy panel jest widoczny. Liczniki zawsze dotyczą całej bazy. Każdy eksport jest generowany na nowo.</p>
   </div>
 </main>
 </body>

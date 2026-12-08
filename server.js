@@ -23,6 +23,7 @@ import {
 import { getAIReply } from './lib/ai.js';
 import { buildStudyWorkbook } from './lib/export-xlsx.js';
 import { buildJamoviCsv } from './lib/export-jamovi.js';
+import { parseExportFilter, filterStudySessions } from './lib/export-filter.js';
 import { validateDemographics, validateMessage, validatePosttest } from './lib/validation.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -297,16 +298,32 @@ app.get('/api/admin/export.csv', requireAdmin, asyncRoute(async (_request, respo
   response.send(`\uFEFF${toCsv(rows)}`);
 }));
 
-app.get('/api/admin/export.xlsx', requireAdmin, asyncRoute(async (_request, response) => {
-  const workbook = buildStudyWorkbook(await exportStudyData());
+// Filter a single export snapshot before building any sheets or CSV rows.
+// A malformed filter must never silently return the full database.
+async function adminExportSessions(request, response) {
+  let filter;
+  try { filter = parseExportFilter(request.query); }
+  catch (error) { response.status(400).json({ message: error.message }); return null; }
+  const sessions = filterStudySessions(await exportStudyData(), filter);
+  response.setHeader('X-Export-Filter', filter ? 'applied' : 'all');
+  response.setHeader('X-Export-Count', String(sessions.length));
+  return sessions;
+}
+
+app.get('/api/admin/export.xlsx', requireAdmin, asyncRoute(async (request, response) => {
+  const sessions = await adminExportSessions(request, response);
+  if (sessions === null) return;
+  const workbook = buildStudyWorkbook(sessions);
   response.setHeader('Cache-Control', 'no-store');
   response.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
   response.setHeader('Content-Disposition', `attachment; filename="animalia-study-${dateStamp()}.xlsx"`);
   response.send(workbook);
 }));
 
-app.get('/api/admin/export-jamovi.csv', requireAdmin, asyncRoute(async (_request, response) => {
-  const csv = buildJamoviCsv(await exportStudyData());
+app.get('/api/admin/export-jamovi.csv', requireAdmin, asyncRoute(async (request, response) => {
+  const sessions = await adminExportSessions(request, response);
+  if (sessions === null) return;
+  const csv = buildJamoviCsv(sessions);
   response.setHeader('Cache-Control', 'no-store');
   response.setHeader('Content-Type', 'text/csv; charset=utf-8');
   response.setHeader('Content-Disposition', `attachment; filename="animalia-jamovi-${dateStamp()}.csv"`);

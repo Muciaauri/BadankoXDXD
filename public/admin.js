@@ -31,6 +31,11 @@ async function request(path, key) {
   return response;
 }
 function render(data) {
+  if (data.startedFrom !== '2026-12-06T23:00:00.000Z') {
+    const error = new Error('Serwer nie potwierdził zakresu liczników od 7.12.2026. Wdróż aktualizację server.js.');
+    error.status = 409;
+    throw error;
+  }
   if (!Array.isArray(data.groups)) throw new Error('Nieprawidłowa odpowiedź serwera.');
   let total = 0, completed = 0, current = 0;
   const groups = { emotional: {total:0,completed:0}, factual: {total:0,completed:0} };

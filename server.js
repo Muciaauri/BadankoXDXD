@@ -4,6 +4,9 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import {
   abortTurn,
+  armAssignmentOverride,
+  cancelAssignmentOverride,
+  getAssignmentOverride,
   beginTurn,
   closeDb,
   saveOutcomeIntention,
@@ -280,7 +283,22 @@ app.get('/api/admin/summary', requireAdmin, asyncRoute(async (_request, response
     GROUP BY condition, outcome_measurement
   `, [ADMIN_SUMMARY_STARTED_FROM]);
   response.setHeader('Cache-Control', 'no-store');
-  response.json({ updatedAt: new Date().toISOString(), startedFrom: ADMIN_SUMMARY_STARTED_FROM, groups: result.rows });
+  response.json({ updatedAt: new Date().toISOString(), startedFrom: ADMIN_SUMMARY_STARTED_FROM, groups: result.rows, assignmentOverride: await getAssignmentOverride() });
+}));
+
+const isOverrideId = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+app.post('/api/admin/assignment-override', requireAdmin, asyncRoute(async (request, response) => {
+  const { id, condition } = request.body ?? {};
+  if (!isOverrideId(id) || !['emotional', 'factual'].includes(condition)) {
+    return response.status(400).json({ message: 'Nieprawidłowy identyfikator lub warunek.' });
+  }
+  const result = await armAssignmentOverride(id, condition);
+  response.status(result.ok ? 200 : 409).json(result);
+}));
+app.delete('/api/admin/assignment-override/:id', requireAdmin, asyncRoute(async (request, response) => {
+  if (!isOverrideId(request.params.id)) return response.status(400).json({ message: 'Nieprawidłowy identyfikator.' });
+  const result = await cancelAssignmentOverride(request.params.id);
+  response.status(result.ok ? 200 : 409).json(result);
 }));
 
 app.get('/api/admin/export.json', requireAdmin, asyncRoute(async (_request, response) => {

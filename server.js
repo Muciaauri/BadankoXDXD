@@ -266,16 +266,21 @@ app.get('/admin', (_request, response) => {
   response.sendFile(path.join(__dirname, 'public', 'admin.html'), { cacheControl: false });
 });
 
+// Dashboard cohort: sessions created after 6 December 2026 (Polish calendar date).
+// 7 December 00:00 CET = 6 December 23:00 UTC. Independent of export filters.
+const ADMIN_SUMMARY_STARTED_FROM = '2026-12-06T23:00:00.000Z';
+
 app.get('/api/admin/summary', requireAdmin, asyncRoute(async (_request, response) => {
   const result = await pool.query(`
     SELECT condition, outcome_measurement AS measurement,
            COUNT(*)::int AS total,
            COUNT(*) FILTER (WHERE status = 'complete' AND posttest_completed_at IS NOT NULL)::int AS completed
     FROM study_sessions
+    WHERE created_at >= $1::timestamptz
     GROUP BY condition, outcome_measurement
-  `);
+  `, [ADMIN_SUMMARY_STARTED_FROM]);
   response.setHeader('Cache-Control', 'no-store');
-  response.json({ updatedAt: new Date().toISOString(), groups: result.rows });
+  response.json({ updatedAt: new Date().toISOString(), startedFrom: ADMIN_SUMMARY_STARTED_FROM, groups: result.rows });
 }));
 
 app.get('/api/admin/export.json', requireAdmin, asyncRoute(async (_request, response) => {
